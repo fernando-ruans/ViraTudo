@@ -10,7 +10,7 @@ Tudo vira o que você quer. Conversão 100% local, sem nuvem, sem telemetria —
 
 `Python` `PySide6 (Qt6)` `FFmpeg` `yt-dlp`
 
-> ⬇️ **Baixar para Windows:** [`ViraTudo_1.3.0_win64-setup.exe`](https://github.com/fernando-ruans/ViraTudo/releases/tag/v1.3.0) — instalador com FFmpeg embutido, sem dependências, só instalar e rodar.
+> ⬇️ **Baixar para Windows:** [`ViraTudo_1.4.0_win64-setup.exe`](https://github.com/fernando-ruans/ViraTudo/releases/tag/v1.4.0) — instalador com FFmpeg embutido, sem dependências, só instalar e rodar.
 
 </div>
 
@@ -35,7 +35,7 @@ Tudo vira o que você quer. Conversão 100% local, sem nuvem, sem telemetria —
 
 ## Baixar
 
-- **Windows 10/11 64-bit:** [`ViraTudo_1.3.0_win64-setup.exe`](https://github.com/fernando-ruans/ViraTudo/releases/download/v1.3.0/ViraTudo_1.3.0_win64-setup.exe) (~155 MB, [página do release](https://github.com/fernando-ruans/ViraTudo/releases/tag/v1.3.0)) — instala em `%LOCALAPPDATA%\ViraTudo` sem admin, com **FFmpeg + ffprobe embutidos**: funciona em qualquer máquina, só instalar e rodar.
+- **Windows 10/11 64-bit:** [`ViraTudo_1.4.0_win64-setup.exe`](https://github.com/fernando-ruans/ViraTudo/releases/download/v1.4.0/ViraTudo_1.4.0_win64-setup.exe) (~155 MB, [página do release](https://github.com/fernando-ruans/ViraTudo/releases/tag/v1.4.0)) — instala em `%LOCALAPPDATA%\ViraTudo` sem admin, com **FFmpeg + ffprobe embutidos**: funciona em qualquer máquina, só instalar e rodar.
 - **Linux / código-fonte:** clone o repositório e siga [Build, release e instalação](#build-release-e-instalação).
 
 ---
@@ -55,6 +55,7 @@ Tudo vira o que você quer. Conversão 100% local, sem nuvem, sem telemetria —
 - **Estimativa de tamanho** do arquivo de saída, calculada em background (não trava a interface).
 
 ### YouTube
+- **Fila de links**: cole vários vídeos ao mesmo tempo (um por linha, separados por espaço/vírgula, ou arraste do navegador) e baixe todos em sequência — cada link com status individual (⏳ pendente, ⬇️ baixando, ✅ pronto, ✗ erro), barra de progresso geral da fila e botão de cancelar que preserva o que já foi baixado.
 - **Download até 4K** (2160p/1440p/1080p/720p/480p/360p ou "melhor disponível").
 - **Prévia automática** com debounce: título, duração, resoluções disponíveis e **thumbnail** do vídeo.
 - **Playlists completas** com seleção de faixas por checkboxes (e ranges tipo `1-5,7`).
@@ -80,7 +81,7 @@ Tudo vira o que você quer. Conversão 100% local, sem nuvem, sem telemetria —
 │                 ViraTudo (PySide6/Qt6)              │
 │  ┌─────────────────────┐   ┌─────────────────────┐  │
 │  │   ConverterFiles    │   │      YouTubeTab     │  │
-│  │   (fila paralela)   │   │ (prévia + download) │  │
+│  │   (fila paralela)   │   │ (fila de downloads) │  │
 │  └──────────┬──────────┘   └──────────┬──────────┘  │
 │             │                        │             │
 │  ┌──────────▼──────────┐   ┌──────────▼──────────┐  │
@@ -158,6 +159,7 @@ URL do vídeo/playlist
    formato pedido (MP3, M4A, FLAC, MKV, GIF...)
 ```
 
+- **Fila**: cole N links, revise a lista e clique em *Baixar fila*. Os links rodam **um por vez, na ordem da lista** (o YouTube limita downloads simultâneos); cada item tem status próprio e a barra mostra o progresso geral. Cancelar interrompe o item atual e marca os pendentes, mantendo o que já foi baixado. Uma falha num link não impede os próximos, e o resumo no fim lista os erros.
 - Qualidade **"Somente áudio"** baixa o melhor stream de áudio e converte para o formato escolhido.
 - **Playlists** podem ser baixadas inteiras ou com faixas selecionadas por checkboxes.
 - Se o YouTube pedir verificação anti-bot, o app tenta automaticamente clientes alternativos e, como último recurso, usa os cookies do navegador logado.
@@ -245,10 +247,10 @@ python -m PyInstaller --noconfirm --clean --windowed --name ViraTudo ^
 **Empacotar o release (ZIP):**
 
 ```powershell
-Compress-Archive -Path dist\ViraTudo\* -DestinationPath dist\ViraTudo_1.3.0_win64.zip
+Compress-Archive -Path dist\ViraTudo\* -DestinationPath dist\ViraTudo_1.4.0_win64.zip
 ```
 
-> Substitua `1.3.0` pela versão atual (veja `converter/__init__.py`).
+> Substitua `1.4.0` pela versão atual (veja `converter/__init__.py`).
 
 **Instalador Windows (NSIS):**
 
@@ -258,7 +260,7 @@ Pré-requisito: [NSIS 3](https://nsis.sourceforge.io/) instalado. Com o `dist\Vi
 "C:\Program Files (x86)\NSIS\makensis.exe" ViraTudo-setup.nsi
 ```
 
-Resultado: `dist\ViraTudo_1.3.0_win64-setup.exe` — instala em `%LOCALAPPDATA%\ViraTudo` (sem admin), cria atalhos no Menu Iniciar e na Área de Trabalho, registra em "Adicionar ou remover programas" e inclui desinstalador. Se o app estiver aberto, o instalador pede para fechá-lo.
+Resultado: `dist\ViraTudo_1.4.0_win64-setup.exe` — instala em `%LOCALAPPDATA%\ViraTudo` (sem admin), cria atalhos no Menu Iniciar e na Área de Trabalho, registra em "Adicionar ou remover programas" e inclui desinstalador. Se o app estiver aberto, o instalador pede para fechá-lo.
 
 ### Release — Linux (PyInstaller)
 
@@ -290,10 +292,10 @@ python -m PyInstaller --noconfirm --clean --windowed --name viratudo \
 **Empacotar o release (tar.gz):**
 
 ```bash
-tar -C dist -czf dist/viratudo_1.3.0_linux.tar.gz viratudo
+tar -C dist -czf dist/viratudo_1.4.0_linux.tar.gz viratudo
 ```
 
-> Substitua `1.3.0` pela versão atual.
+> Substitua `1.4.0` pela versão atual.
 
 ### Instalação/execução da máquina de destino
 
@@ -339,11 +341,12 @@ python app.py --yt "URL_DO_YOUTUBE" mp4 pasta/     # baixa vídeo na pasta
 │   ├── ffmpeg_core.py      # wrapper do FFmpeg (-progress pipe:1) + HW encoders
 │   ├── concat.py           # concatenação com fallback de codec
 │   ├── youtube.py          # yt-dlp: prévia, playlists, legendas, anti-bot
+│   ├── download_queue.py   # fila: N links, um download por vez
 │   └── logging_setup.py    # logs rotativos em ~/ViraTudo/logs
 ├── ui/                     # widgets PySide6 (sem lógica de conversão)
 │   ├── main_window.py      # janela principal (abas, menu, tema, ícone)
 │   ├── convert_tab.py      # fila paralela, corte, qualidade, drag & drop
-│   ├── youtube_tab.py      # download YouTube com prévia e thumbnail
+│   ├── youtube_tab.py      # fila de downloads + prévia e thumbnail
 │   ├── themes.py           # paletas claro/escuro/auto
 │   └── settings.py         # persistência QSettings
 ├── assets/
@@ -351,7 +354,7 @@ python app.py --yt "URL_DO_YOUTUBE" mp4 pasta/     # baixa vídeo na pasta
 │   └── gerar_icone.py      # gera os ícones a partir do ViraTudo.png
 ├── scripts/
 │   └── aplicar_logo.py     # copia ViraTudo.png -> assets e gera o .ico
-├── tests/                  # 138 testes pytest (core + GUI offscreen)
+├── tests/                  # 159 testes pytest (core + GUI offscreen)
 ├── ViraTudo.png            # logo oficial
 ├── ViraTudo.spec           # spec do PyInstaller
 ├── ViraTudo-setup.nsi      # instalador Windows (NSIS 3)
@@ -368,13 +371,13 @@ python app.py --yt "URL_DO_YOUTUBE" mp4 pasta/     # baixa vídeo na pasta
 python -m pytest
 ```
 
-138 testes cobrem: conversões reais com FFmpeg (vídeo, áudio, imagem, GIF, corte, qualidade, escala, **foto→vídeo**), concatenação, download do YouTube (lógica sem rede), **validação de combinações**, coerção de formato, sincronização qualidade↔formato da UI e testes offscreen da interface (janela, abas, combos).
+159 testes cobrem: conversões reais com FFmpeg (vídeo, áudio, imagem, GIF, corte, qualidade, escala, **foto→vídeo**), concatenação, download do YouTube (lógica sem rede), **fila de downloads** (ordem, progresso, falha que não interrompe, cancelamento), **validação de combinações**, coerção de formato, sincronização qualidade↔formato da UI e testes offscreen da interface (janela, abas, combos, fila).
 
 ---
 
 ## Roadmap
 
-- **Fase 6** — Concatenação de arquivos exposta na GUI (módulo pronto no core), fila de downloads do YouTube (vários vídeos de uma vez)
+- **Fase 6** — Concatenação de arquivos exposta na GUI (módulo pronto no core)
 - **Fase 7** — Perfis de conversão salvos pelo usuário, verificação de integridade pós-conversão, conversão de URLs genéricas (não só YouTube)
 - **Fase 8** — CI/CD multi-plataforma, assinatura do executável Windows, versão portable sem instalação
 

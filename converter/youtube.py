@@ -69,6 +69,7 @@ class YouTubeJob:
     manter_original: bool = False        # não apagar o arquivo intermediário
     legendas: bool = False               # baixar .srt junto
     direto: bool = False                 # baixar nativo (mp4/webm) sem converter
+    titulo_hint: str = ""                # título exibido na fila (prévia)
     downloaded_files: list[str] = field(default_factory=list)
     _dl: Optional[object] = field(default=None, repr=False)
     _cancel: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -84,6 +85,22 @@ def is_youtube_url(url: str) -> bool:
         return False
     return bool(re.search(
         r"(youtube\.com/(watch\?|shorts/|playlist\?|live/)|youtu\.be/)", url))
+
+
+def extrair_urls(texto: str) -> list[str]:
+    """Links do YouTube presentes em um texto, na ordem e sem repetições.
+
+    Aceita várias linhas e separadores comuns (espaço, vírgula, ponto e
+    vírgula) — é o que a fila usa quando o usuário cola a lista inteira.
+    """
+    urls: list[str] = []
+    for pedaco in re.split(r"[\s,;]+", texto or ""):
+        pedaco = pedaco.strip().strip("<>\"'")
+        if not pedaco or not is_youtube_url(pedaco):
+            continue
+        if pedaco not in urls:
+            urls.append(pedaco)
+    return urls
 
 
 def _faixas_para_string(faixas: list[int]) -> str:
@@ -454,6 +471,10 @@ def run_download(
         with ydl.YoutubeDL(opts) as ydl_inst:
             job._dl = ydl_inst
             info = ydl_inst.extract_info(job.url, download=True)
+            # Guarda o título para a fila exibir o nome do vídeo, não a URL
+            if isinstance(info, dict) and info.get("title") \
+                    and not job.titulo_hint:
+                job.titulo_hint = str(info["title"])
             # Lista os arquivos efetivamente produzidos
             job.downloaded_files = _listar_baixados(job, info, t0)
 

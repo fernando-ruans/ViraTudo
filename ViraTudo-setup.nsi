@@ -6,13 +6,13 @@
 ;
 ; Pré-requisito: pasta dist\ViraTudo\ gerada pelo PyInstaller
 ;   (rode build_windows.bat antes).
-; Saída: dist\ViraTudo_1.3.0_win64-setup.exe
+; Saída: dist\ViraTudo_1.4.0_win64-setup.exe
 ;
 ; Instalação por usuário (sem admin/UAC): %LOCALAPPDATA%\ViraTudo
 ; =====================================================================
 
 !define APP_NAME "ViraTudo"
-!define APP_VERSION "1.3.0"
+!define APP_VERSION "1.4.0"
 !define APP_PUBLISHER "ViraTudo"
 !define APP_EXE "ViraTudo.exe"
 !define SRC_DIR "dist\ViraTudo"

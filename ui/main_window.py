@@ -39,8 +39,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(APP_TITLE)
         self.setWindowIcon(_load_icon())
-        self.resize(860, 640)
-        self.setMinimumSize(720, 520)
+        # A aba YouTube agora tem a fila de links, que ocupa mais altura.
+        self.resize(900, 700)
+        self.setMinimumSize(760, 600)
 
         self._build_ui()
         self._build_menu()

@@ -347,7 +347,7 @@ class TestYouTubeTabUI:
             tab.combo_quality.findData("best"))
         tab.combo_format.setCurrentIndex(
             tab.combo_format.findData("mp4"))
-        with _m.patch.object(tab, "_worker", lambda job: None), \
+        with _m.patch.object(tab, "_queue_worker", lambda queue: None), \
                 _m.patch("ui.youtube_tab.QMessageBox"):
             tab._start()
         assert tab.job is not None
@@ -376,7 +376,7 @@ class TestYouTubeTabUI:
         tab.job = None
         # Verifica o que _start montaria (mock p/ não disparar rede)
         from unittest import mock as _m
-        with _m.patch.object(tab, "_worker", lambda job: None), \
+        with _m.patch.object(tab, "_queue_worker", lambda queue: None), \
                 _m.patch("ui.youtube_tab.QMessageBox"):
             tab._start()
         assert tab.job is not None
@@ -423,7 +423,6 @@ class TestConvertTabUI:
         assert not tab._running
 
     def test_finish_all_desliga_executor(self):
-        from concurrent.futures import ThreadPoolExecutor
         from unittest import mock as _m
         from converter import ConversionJob
         tab = self._tab()
@@ -432,7 +431,8 @@ class TestConvertTabUI:
         tab.jobs[0].status = "done"
         tab._running = True
         tab._done_count = 1
-        tab._executor = ThreadPoolExecutor(max_workers=1)
+        # Um mock basta: o teste verifica o shutdown, não a thread em si.
+        tab._executor = _m.Mock()
         with _m.patch.object(tab, "_offer_open_folder", lambda: None):
             tab._finish_all()
         assert tab._executor is None
