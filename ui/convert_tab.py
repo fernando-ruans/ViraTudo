@@ -103,13 +103,14 @@ class ConvertTab(QWidget):
     # ------------------------------------------------------------- UI
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 4, 0, 0)
         layout.setSpacing(10)
 
         # ---- Seleção de arquivos ----
         gb_input = QGroupBox("1. Arquivos de entrada")
         v = QVBoxLayout(gb_input)
         row = QHBoxLayout()
-        self.btn_add = QPushButton("➕ Adicionar arquivos...")
+        self.btn_add = QPushButton("Adicionar arquivos...")
         self.btn_add.clicked.connect(self._add_files)
         self.btn_clear = QPushButton("Limpar lista")
         self.btn_clear.clicked.connect(self._clear_files)
@@ -226,20 +227,25 @@ class ConvertTab(QWidget):
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
+        self.progress.setTextVisible(False)
         layout.addWidget(self.progress)
 
         self.label_status = QLabel("Nenhum arquivo selecionado.")
+        self.label_status.setObjectName("status")
+        self.label_status.setWordWrap(True)
         layout.addWidget(self.label_status)
 
         # ---- Ação ----
-        self.btn_convert = QPushButton("🚀 Converter")
+        self.btn_convert = QPushButton("Converter")
+        self.btn_convert.setObjectName("primary")
+        self.btn_convert.setMinimumHeight(36)
         self.btn_convert.setEnabled(False)
         self.btn_convert.clicked.connect(self._toggle_run)
         layout.addWidget(self.btn_convert)
 
         # ---- Estimativa de tamanho ----
         self.label_size = QLabel("")
-        self.label_size.setStyleSheet("color: gray;")
+        self.label_size.setObjectName("hint")
         layout.addWidget(self.label_size)
 
     # ------------------------------------------------------------- Eventos
@@ -353,7 +359,7 @@ class ConvertTab(QWidget):
             return
         self._size_gen += 1
         gen = self._size_gen
-        self.label_size.setText("⏳ Calculando tamanho estimado...")
+        self.label_size.setText("Calculando tamanho estimado...")
         # Captura os valores na thread da GUI (ler widgets de outra thread
         # é thread-unsafe no Qt)
         fmt_key = self.combo_format.currentData()
@@ -376,7 +382,7 @@ class ConvertTab(QWidget):
     def _on_size_ready(self, size) -> None:
         if size:
             self.label_size.setText(
-                f"📦 Saída estimada (1º arquivo): {size / 1024 / 1024:.1f} MB")
+                f"Saída estimada (1º arquivo): {size / 1024 / 1024:.1f} MB")
         else:
             self.label_size.setText("")
 
@@ -456,7 +462,7 @@ class ConvertTab(QWidget):
         self._running = True
         self._done_count = 0
         self._erros = []
-        self.btn_convert.setText("⏹ Cancelar")
+        self.btn_convert.setText("Cancelar")
         self._refresh_state()
 
         # Fila paralela: N conversões simultâneas (padrão conservador = 2)
@@ -466,8 +472,8 @@ class ConvertTab(QWidget):
         for i, job in enumerate(self.jobs):
             self._executor.submit(self._worker, i, job)
         self.label_status.setText(
-            f"⏳ Preparando {len(self.jobs)} arquivo(s) "
-            f"({n_workers} em paralelo)...")
+            f"Preparando {len(self.jobs)} arquivo(s) — "
+            f"{n_workers} em paralelo...")
 
     def _cancel_all(self) -> None:
         """Cancela todos os jobs (ativos e pendentes)."""
@@ -514,12 +520,12 @@ class ConvertTab(QWidget):
         self._done_count += 1
         if status == "done":
             self.label_status.setText(
-                f"[{self._done_count}/{len(self.jobs)}] ✓ {job.title} → "
+                f"[{self._done_count}/{len(self.jobs)}] {job.title} → "
                 f"{Path(job.output_path).name}")
         elif status == "cancelled":
-            self.label_status.setText(f"⏹ Cancelado: {job.title}")
+            self.label_status.setText(f"Cancelado: {job.title}")
         elif status == "error":
-            self.label_status.setText(f"✗ Erro em {job.title}")
+            self.label_status.setText(f"Erro em {job.title}")
             # Acumula para um único aviso-resumo no fim (evita N modais).
             self._erros.append((job.title, error))
         if self._done_count >= len(self.jobs):
@@ -532,7 +538,7 @@ class ConvertTab(QWidget):
             self._executor = None
         self.progress.setValue(100 if any(
             j.status == "done" for j in self.jobs) else 0)
-        self.btn_convert.setText("🚀 Converter")
+        self.btn_convert.setText("Converter")
         ok = sum(1 for j in self.jobs if j.status == "done")
         falhas = sum(1 for j in self.jobs if j.status == "error")
         self._status_override = (

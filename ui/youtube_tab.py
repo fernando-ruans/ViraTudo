@@ -1,10 +1,10 @@
-"""Aba YouTube: baixar e converter vários links do YouTube em fila.
+"""Aba YouTube: um link (download simples) ou vários (fila).
 
-Fluxo: colar um ou vários links (um por linha) -> revisar a prévia ->
-escolher qualidade/formato/pasta -> mandar a fila rodar. Os downloads
-rodam em sequência (um por vez), cada link com status próprio, e uma
-falha não interrompe os seguintes. Playlists seguem suportadas, com
-seleção de faixas por link.
+O fluxo padrão é o download de um link, como antes: cole a URL, veja a
+prévia e clique em "Baixar e converter". A fila é opt-in: ela aparece
+quando há mais de um link — ao colar vários de uma vez a lista entra
+sozinha, e o botão "Adicionar à fila" permite montar a lista aos poucos.
+Na fila os downloads rodam em sequência, cada um com status próprio.
 """
 
 from __future__ import annotations
@@ -13,9 +13,10 @@ import os
 import subprocess
 import sys
 import threading
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QBrush, QColor, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QGroupBox,
@@ -47,12 +48,13 @@ _AUDIO_LABELS = {
     "opus": "Opus (melhor p/ fala/música)",
 }
 
-_STATUS_ICON = {
-    "pending": "⏳",
-    "running": "⬇️",
-    "done": "✅",
-    "error": "✗",
-    "cancelled": "⏹",
+# Marcador e cor de cada estado da fila (monocromático, sem emoji)
+_STATUS = {
+    "pending": ("•", "#8A94A0"),
+    "running": ("↓", "#3B82F6"),
+    "done": ("✓", "#2E9E5B"),
+    "error": ("✕", "#D64545"),
+    "cancelled": ("■", "#8A94A0"),
 }
 
 
@@ -71,6 +73,10 @@ def _format_duration(segundos: float) -> str:
     if h:
         return f"{h}:{m:02d}:{s:02d}"
     return f"{m}:{s:02d}"
+
+
+def _pasta_padrao() -> str:
+    return str(Path.home() / "Downloads" / "YouTube")
 
 
 class QueueListWidget(QListWidget):
@@ -116,7 +122,7 @@ class QueueListWidget(QListWidget):
 
 
 class YouTubeTab(QWidget):
-    """Aba 'YouTube' com fila de links."""
+    """Aba 'YouTube': download único ou fila de links."""
 
     _thumb_ready = Signal(str)  # URL da thumbnail para carregar
     _preview_ready = Signal(object, str)  # info (ou None), url_consultada
@@ -139,10 +145,15 @@ class YouTubeTab(QWidget):
         self._run_total = 0
         self._ok = 0
         self._erros: list[tuple[str, str]] = []
+        self._modo = "unico"  # "unico" | "fila" (durante a execução)
         self._faixas_selecionadas: list[int] | None = None
         self._faixas_por_url: dict[str, list[int]] = {}
         self._tracks_url: str | None = None
         self._preview_info: dict | None = None
+        self._preview_url: str | None = None
+        self._preview_cache: dict[str, dict] = {}
+        self._thumb_cache: dict[str, QPixmap] = {}
+        self._thumb_url: str | None = None
         self._thumb_reply = None  # QNetworkReply pendente (só ele é exibido)
 
         self._build_ui()
@@ -163,11 +174,12 @@ class YouTubeTab(QWidget):
         self._preview_timer.setSingleShot(True)
         self._preview_timer.setInterval(600)
         self._preview_timer.timeout.connect(self._fetch_preview)
-        self.edit_url.textChanged.connect(
-            lambda *_: self._preview_timer.start())
+        self.edit_url.textChanged.connect(self._on_texto_alterado)
         self.chk_playlist.toggled.connect(self._on_playlist_toggled)
         self.chk_direto.toggled.connect(self._on_direto_toggled)
         self.list_queue.itemSelectionChanged.connect(self._refresh_state)
+        self.list_queue.itemSelectionChanged.connect(
+            self._on_queue_selection_changed)
         # Sincroniza qualidade <-> formato (evita combinações impossíveis)
         self.combo_quality.currentIndexChanged.connect(
             self._sync_quality_format)
@@ -181,77 +193,92 @@ class YouTubeTab(QWidget):
     # ------------------------------------------------------------- UI
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setSpacing(8)
+        layout.setContentsMargins(0, 4, 0, 0)
+        layout.setSpacing(10)
 
-        # ---- Links (fila) ----
-        gb_url = QGroupBox("1. Links do YouTube (fila)")
-        v = QVBoxLayout(gb_url)
+        # ---- Link ou fila ----
+        self.gb_links = QGroupBox("1. Link do YouTube")
+        v = QVBoxLayout(self.gb_links)
+        v.setSpacing(10)
 
         row_link = QHBoxLayout()
+        row_link.setSpacing(8)
         self.edit_url = QLineEdit()
         self.edit_url.setPlaceholderText(
-            "Cole aqui um ou vários links (um por linha) e adicione à fila...")
-        self.edit_url.returnPressed.connect(self._on_add_clicked)
+            "Cole o link do vídeo, short ou playlist...")
+        self.edit_url.setClearButtonEnabled(True)
+        self.edit_url.returnPressed.connect(self._start)
         row_link.addWidget(self.edit_url, 1)
-        self.btn_add_url = QPushButton("➕ Adicionar à fila")
+        self.btn_add_url = QPushButton("Adicionar à fila")
+        self.btn_add_url.setToolTip(
+            "Adiciona o link digitado à fila, para baixar vários de uma vez.")
         self.btn_add_url.clicked.connect(self._on_add_clicked)
         row_link.addWidget(self.btn_add_url)
         v.addLayout(row_link)
 
-        # Prévia automática (título, duração) do link digitado
-        row_preview = QHBoxLayout()
+        # Prévia automática (título, duração) — só no modo de link único
+        self.preview_box = QWidget()
+        row_preview = QHBoxLayout(self.preview_box)
+        row_preview.setContentsMargins(0, 0, 0, 0)
+        row_preview.setSpacing(12)
         self.label_thumb = QLabel()
+        self.label_thumb.setObjectName("thumb")
         self.label_thumb.setFixedSize(128, 72)
         self.label_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.label_thumb.setStyleSheet(
-            "border: 1px solid #888; border-radius: 4px; background: #2a2a2a;")
         self.label_thumb.setVisible(False)
         row_preview.addWidget(self.label_thumb, 0,
                               Qt.AlignmentFlag.AlignTop)
         self.label_preview = QLabel("")
-        self.label_preview.setStyleSheet("color: #4a90d9; font-weight: bold;")
+        self.label_preview.setObjectName("preview")
         self.label_preview.setWordWrap(True)
-        row_preview.addWidget(self.label_preview, 1)
-        v.addLayout(row_preview)
+        row_preview.addWidget(self.label_preview, 1,
+                              Qt.AlignmentFlag.AlignVCenter)
+        v.addWidget(self.preview_box)
 
         self.list_queue = QueueListWidget()
-        self.list_queue.setMinimumHeight(84)
+        self.list_queue.setMinimumHeight(96)
+        self.list_queue.setMaximumHeight(260)
         self.list_queue.setToolTip(
             "A fila é processada de cima para baixo, um download por vez.\n"
             "Arraste links do navegador para cá para adicionar.")
         self.list_queue.urls_dropped.connect(self._on_urls_dropped)
         v.addWidget(self.list_queue, 1)
 
-        row_q = QHBoxLayout()
-        self.btn_remove = QPushButton("🗑 Remover")
+        self.fila_ferramentas = QWidget()
+        row_q = QHBoxLayout(self.fila_ferramentas)
+        row_q.setContentsMargins(0, 0, 0, 0)
+        row_q.setSpacing(4)
+        self.btn_remove = QPushButton("Remover")
+        self.btn_remove.setObjectName("ghost")
         self.btn_remove.clicked.connect(self._remove_selected)
         row_q.addWidget(self.btn_remove)
-        self.btn_clear_queue = QPushButton("🧹 Limpar fila")
+        self.btn_clear_queue = QPushButton("Limpar fila")
+        self.btn_clear_queue.setObjectName("ghost")
         self.btn_clear_queue.clicked.connect(self._clear_queue)
         row_q.addWidget(self.btn_clear_queue)
         row_q.addStretch(1)
-        self.label_count = QLabel("0 na fila")
-        row_q.addWidget(self.label_count)
-        v.addLayout(row_q)
+        v.addWidget(self.fila_ferramentas)
 
         row_playlist = QHBoxLayout()
         self.chk_playlist = QCheckBox(
             "É uma playlist (baixar todos os vídeos)")
         row_playlist.addWidget(self.chk_playlist)
-        self.btn_tracks = QPushButton("🎵 Selecionar faixas...")
+        self.btn_tracks = QPushButton("Selecionar faixas...")
         self.btn_tracks.setEnabled(False)
         self.btn_tracks.clicked.connect(self._select_tracks)
         row_playlist.addWidget(self.btn_tracks)
         row_playlist.addStretch(1)
         v.addLayout(row_playlist)
-        layout.addWidget(gb_url)
+        layout.addWidget(self.gb_links)
 
         # ---- Opções ----
         gb_opts = QGroupBox("2. Opções de download")
         grid = QHBoxLayout(gb_opts)
+        grid.setSpacing(14)
 
         col1 = QVBoxLayout()
-        col1.addWidget(QLabel("Qualidade:"))
+        col1.setSpacing(6)
+        col1.addWidget(QLabel("Qualidade"))
         self.combo_quality = QComboBox()
         for label in VIDEO_QUALITIES:
             self.combo_quality.addItem(label, VIDEO_QUALITIES[label])
@@ -261,7 +288,8 @@ class YouTubeTab(QWidget):
         col1.addWidget(self.combo_quality)
 
         col2 = QVBoxLayout()
-        col2.addWidget(QLabel("Formato de saída:"))
+        col2.setSpacing(6)
+        col2.addWidget(QLabel("Formato de saída"))
         self.combo_format = QComboBox()
         for key in YT_FORMATS:
             self.combo_format.addItem(_format_label(key), key)
@@ -272,12 +300,17 @@ class YouTubeTab(QWidget):
         col2.addWidget(self.combo_format)
 
         col3 = QVBoxLayout()
-        col3.addWidget(QLabel("Salvar em:"))
+        col3.setSpacing(6)
+        col3.addWidget(QLabel("Salvar em"))
         row_dst = QHBoxLayout()
-        self.edit_dst = QLineEdit(settings.get_yt_dst())
+        row_dst.setSpacing(6)
+        salva = str(settings.get_yt_dst() or "").strip()
+        if salva in ("", ".", "..") or not Path(salva).expanduser().is_absolute():
+            salva = _pasta_padrao()
+        self.edit_dst = QLineEdit(salva)
         row_dst.addWidget(self.edit_dst)
         btn_browse = QPushButton("...")
-        btn_browse.setFixedWidth(36)
+        btn_browse.setFixedWidth(38)
         btn_browse.clicked.connect(self._browse_dst)
         row_dst.addWidget(btn_browse)
         col3.addLayout(row_dst)
@@ -289,11 +322,12 @@ class YouTubeTab(QWidget):
 
         # ---- Opções extras ----
         row_extra = QHBoxLayout()
-        self.chk_subtitles = QCheckBox("💬 Baixar legendas (PT/EN, se houver)")
+        row_extra.setSpacing(16)
+        self.chk_subtitles = QCheckBox("Baixar legendas (PT/EN)")
         row_extra.addWidget(self.chk_subtitles)
-        self.chk_keep = QCheckBox("📦 Manter o arquivo original")
+        self.chk_keep = QCheckBox("Manter o original")
         row_extra.addWidget(self.chk_keep)
-        self.chk_direto = QCheckBox("⚡ Baixar direto (sem converter)")
+        self.chk_direto = QCheckBox("Baixar direto (sem converter)")
         self.chk_direto.setToolTip(
             "Baixa o stream nativo do YouTube (MP4 ou WebM) sem recodificar.\n"
             "WebM costuma estar disponível em qualquer qualidade e é o mais "
@@ -307,50 +341,135 @@ class YouTubeTab(QWidget):
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
+        self.progress.setTextVisible(False)
         layout.addWidget(self.progress)
 
-        self.label_status = QLabel("Cole um link para começar.")
+        self.label_status = QLabel("Cole um link do YouTube para começar.")
+        self.label_status.setObjectName("status")
         self.label_status.setWordWrap(True)
         layout.addWidget(self.label_status)
 
         # ---- Ação ----
-        self.btn_download = QPushButton("⬇️ Baixar fila")
+        self.btn_download = QPushButton("Baixar e converter")
+        self.btn_download.setObjectName("primary")
+        self.btn_download.setMinimumHeight(36)
         self.btn_download.clicked.connect(self._start)
         layout.addWidget(self.btn_download)
 
-        # Dica
-        hint = QLabel(
-            "💡 O download precisa de internet. A conversão do arquivo "
-            "baixado (ex.: para MP3) é feita localmente, sem nuvem. A fila "
-            "baixa um link por vez, na ordem da lista.")
-        hint.setStyleSheet("color: gray;")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
+        self.label_hint = QLabel(
+            "Download do YouTube e conversão local (MP3, MKV, GIF...). "
+            "Só o download usa internet.")
+        self.label_hint.setObjectName("hint")
+        self.label_hint.setWordWrap(True)
+        layout.addWidget(self.label_hint)
+        layout.addStretch(1)
+
+    # ------------------------------------------------------------- Modo
+    def _atualizar_modo(self) -> None:
+        """Mostra o cartão de link único ou o de fila, conforme o conteúdo."""
+        fila = bool(self.jobs_queue)
+        self.gb_links.setTitle(
+            f"1. Fila de links ({len(self.jobs_queue)})" if fila
+            else "1. Link do YouTube")
+        self.list_queue.setVisible(fila)
+        self.fila_ferramentas.setVisible(fila)
+        if fila:
+            self.edit_url.setPlaceholderText(
+                "Adicione mais links (um por linha, ou arraste para a lista)...")
+            self.label_hint.setText(
+                "Downloads em sequência, um por vez, na ordem da lista. "
+                "A conversão é local; só o download usa internet.")
+            self.btn_add_url.setText("Adicionar")
+        else:
+            self.edit_url.setPlaceholderText(
+                "Cole o link do vídeo, short ou playlist...")
+            self.label_hint.setText(
+                "Download do YouTube e conversão local (MP3, MKV, GIF...). "
+                "Só o download usa internet.")
+            self.btn_add_url.setText("Adicionar à fila")
+        self._atualizar_preview_visivel()
+
+    def _atualizar_preview_visivel(self) -> None:
+        self.preview_box.setVisible(bool(self.label_preview.text().strip()))
+
+    def _mostrar_previa(self, url: str) -> None:
+        """Mostra a prévia de uma URL (link digitado ou item da fila)."""
+        if not url:
+            return
+        self._preview_url = url
+        info = self._preview_cache.get(url)
+        if info:
+            self._render_preview(info)
+            return
+        if self._running:
+            # Durante downloads evita outra consulta ao YouTube.
+            self.label_preview.setText("")
+            self.label_thumb.setVisible(False)
+            self._atualizar_preview_visivel()
+            return
+        self.label_preview.setText("Buscando informações...")
+        self.label_thumb.setVisible(False)
+        self._atualizar_preview_visivel()
+        threading.Thread(
+            target=self._preview_worker, args=(url,), daemon=True).start()
+
+    def _on_queue_selection_changed(self) -> None:
+        """Selecionar um item da fila mostra a prévia daquele link."""
+        job = self._job_selecionado()
+        if job is not None:
+            self._mostrar_previa(job.url)
+            return
+        texto = self.edit_url.text().strip()
+        if is_youtube_url(texto):
+            self._mostrar_previa(texto)
+        else:
+            self._preview_url = None
+            self.label_preview.setText("")
+            self.label_thumb.setVisible(False)
+        self._atualizar_preview_visivel()
 
     # ------------------------------------------------------------- Fila (UI)
+    def _on_texto_alterado(self) -> None:
+        """Debounce da prévia + entrada automática na fila com 2+ links."""
+        self._preview_timer.start()
+        if self._running:
+            return
+        texto = self.edit_url.text()
+        if len(extrair_urls(texto)) < 2:
+            self._refresh_state()
+            return
+        novos, _ = self._add_urls_from_text(texto)
+        self.edit_url.clear()
+        if novos:
+            self.label_status.setText(
+                f"{novos} links adicionados à fila.")
+        self._refresh_state()
+
     def _on_add_clicked(self) -> None:
         texto = self.edit_url.text().strip()
         if not texto:
             return
+        if len(extrair_urls(texto)) >= 2:
+            self._on_texto_alterado()
+            return
         novos, duplicados = self._add_urls_from_text(
             texto, titulo=self._titulo_da_previa(texto))
-        if not novos and not duplicados:
-            QMessageBox.information(
-                self, "Nenhum link do YouTube",
-                "Não encontrei nenhum link do YouTube nesse texto.\n"
-                "Exemplos:\n  https://youtube.com/watch?v=...\n  "
-                "https://youtu.be/...\n  https://youtube.com/shorts/...")
+        if not novos:
+            if duplicados:
+                self.label_status.setText("Esse link já está na fila.")
+            else:
+                QMessageBox.information(
+                    self, "Nenhum link do YouTube",
+                    "Não encontrei nenhum link do YouTube nesse texto.\n"
+                    "Exemplos:\n  https://youtube.com/watch?v=...\n  "
+                    "https://youtu.be/...\n  https://youtube.com/shorts/...")
             return
         self.edit_url.clear()
-        self.label_preview.setText("")
-        self.label_thumb.setVisible(False)
+        if self._job_selecionado() is None:
+            self.label_preview.setText("")
+            self.label_thumb.setVisible(False)
+        self.label_status.setText("Link adicionado à fila.")
         self._refresh_state()
-        if novos:
-            self.label_status.setText(
-                f"➕ {novos} link(s) adicionado(s) à fila.")
-        if duplicados:
-            self.label_status.setText(
-                f"{duplicados} link(s) já estavam na fila.")
 
     def _on_urls_dropped(self, texto: str) -> None:
         if self._running:
@@ -359,19 +478,22 @@ class YouTubeTab(QWidget):
         self._refresh_state()
         if novos:
             self.label_status.setText(
-                f"➕ {novos} link(s) adicionado(s) à fila.")
+                f"{novos} links adicionados à fila.")
         elif duplicados:
-            self.label_status.setText(
-                f"{duplicados} link(s) já estavam na fila.")
+            self.label_status.setText("Esses links já estão na fila.")
 
     def _add_urls_from_text(self, texto: str, titulo: str = "") -> tuple[int, int]:
         """Adiciona todos os links do texto. Retorna (novos, duplicados)."""
+        tinha_fila = bool(self.jobs_queue)
         novos = duplicados = 0
         for url in extrair_urls(texto):
             if self._add_url(url, titulo=titulo):
                 novos += 1
             else:
                 duplicados += 1
+        if not tinha_fila and self.jobs_queue:
+            # Entrando na fila: já mostra a prévia do primeiro link
+            self.list_queue.setCurrentRow(0)
         return novos, duplicados
 
     def _add_url(self, url: str, titulo: str = "") -> bool:
@@ -382,13 +504,14 @@ class YouTubeTab(QWidget):
             return False
         job = YouTubeJob(
             url=url,
-            output_dir=self.edit_dst.text().strip() or ".",
+            output_dir=self._pasta_destino(),
             titulo_hint=titulo)
         self.jobs_queue.append(job)
         item = QListWidgetItem(self._texto_item(job))
         item.setData(Qt.ItemDataRole.UserRole, job)
         item.setToolTip(url)
         self.list_queue.addItem(item)
+        self._atualizar_item(job)
         self._refresh_state()
         return True
 
@@ -406,6 +529,11 @@ class YouTubeTab(QWidget):
             if job in self.jobs_queue:
                 self.jobs_queue.remove(job)
             self.list_queue.takeItem(self.list_queue.row(item))
+        if self._preview_url and not any(
+                j.url == self._preview_url for j in self.jobs_queue):
+            self._preview_url = None
+            self.label_preview.setText("")
+            self.label_thumb.setVisible(False)
         self._refresh_state()
 
     def _clear_queue(self) -> None:
@@ -414,28 +542,38 @@ class YouTubeTab(QWidget):
         self.list_queue.clear()
         self.jobs_queue.clear()
         self.progress.setValue(0)
-        self.label_status.setText("Cole um link para começar.")
+        self._preview_url = None
+        self.label_preview.setText("")
+        self.label_thumb.setVisible(False)
+        self.label_status.setText("Cole um link do YouTube para começar.")
         self._refresh_state()
 
     def _refresh_state(self) -> None:
-        n = len(self.jobs_queue)
-        pendentes = sum(
-            1 for j in self.jobs_queue
-            if j.status in ("pending", "error", "cancelled"))
-        self.label_count.setText(f"{n} link(s) na fila")
+        self._atualizar_modo()
+        texto = self.edit_url.text().strip()
         if self._running:
-            self.btn_download.setText("⏹ Cancelar fila")
-            self.btn_download.setEnabled(True)
-        else:
             self.btn_download.setText(
-                f"⬇️ Baixar fila ({pendentes})" if pendentes
-                else "⬇️ Baixar fila")
+                "Cancelar download" if self._modo == "unico"
+                else "Cancelar fila")
+            self.btn_download.setEnabled(True)
+        elif self.jobs_queue:
+            pendentes = sum(
+                1 for j in self.jobs_queue
+                if j.status in ("pending", "error", "cancelled"))
+            self.btn_download.setText(
+                f"Baixar fila ({pendentes})" if pendentes
+                else "Baixar fila")
             self.btn_download.setEnabled(bool(pendentes))
-        self.btn_add_url.setEnabled(not self._running)
+        else:
+            self.btn_download.setText("Baixar e converter")
+            self.btn_download.setEnabled(is_youtube_url(texto))
+        self.btn_add_url.setEnabled(
+            not self._running and is_youtube_url(texto))
         self.edit_url.setEnabled(not self._running)
         self.btn_remove.setEnabled(
             not self._running and self.list_queue.count() > 0)
-        self.btn_clear_queue.setEnabled(not self._running and n > 0)
+        self.btn_clear_queue.setEnabled(
+            not self._running and bool(self.jobs_queue))
         self.btn_tracks.setEnabled(
             not self._running and self.chk_playlist.isChecked()
             and bool(self._url_alvo()))
@@ -467,12 +605,12 @@ class YouTubeTab(QWidget):
         return texto if len(texto) <= 80 else texto[:77] + "…"
 
     def _texto_item(self, job: YouTubeJob) -> str:
-        icone = _STATUS_ICON.get(job.status, "⏳")
-        texto = f"{icone}  {self._rotulo(job)}"
+        marca = _STATUS.get(job.status, _STATUS["pending"])[0]
+        texto = f"{marca}  {self._rotulo(job)}"
         if job.status == "done" and job.is_playlist:
             n = len(job.downloaded_files)
             if n:
-                texto += f"  —  {n} arquivo(s)"
+                texto += f"  ({n} arquivos)"
         return texto
 
     def _atualizar_item(self, job: YouTubeJob) -> None:
@@ -480,6 +618,8 @@ class YouTubeTab(QWidget):
         if item is None:
             return
         item.setText(self._texto_item(job))
+        cor = _STATUS.get(job.status, _STATUS["pending"])[1]
+        item.setForeground(QBrush(QColor(cor)))
         if job.status == "error" and job.error:
             item.setToolTip(f"{job.url}\n\n{job.error}")
         else:
@@ -499,6 +639,16 @@ class YouTubeTab(QWidget):
             self, "Pasta de destino", self.edit_dst.text())
         if d:
             self.edit_dst.setText(d)
+
+    def _pasta_destino(self) -> str:
+        """Pasta de destino válida — "." ou caminho relativo vira Downloads."""
+        bruto = self.edit_dst.text().strip()
+        if not bruto or bruto in (".", ".."):
+            return _pasta_padrao()
+        caminho = Path(bruto).expanduser()
+        if not caminho.is_absolute():
+            return _pasta_padrao()
+        return str(caminho)
 
     def _sync_quality_format(self) -> None:
         """Garante que qualidade e formato de saída sempre 'casam'.
@@ -534,19 +684,17 @@ class YouTubeTab(QWidget):
 
     def _fetch_preview(self) -> None:
         """Busca título/duração do vídeo ao parar de digitar (thread)."""
-        from converter.youtube import preview_video
         url = self.edit_url.text().strip()
         if not self._running:
             # A seleção de faixas pertence à URL anterior — invalida.
             self._faixas_selecionadas = None
-        if not is_youtube_url(url) or self._running:
+        if not is_youtube_url(url):
+            self._preview_url = None
             self.label_preview.setText("")
             self.label_thumb.setVisible(False)
+            self._atualizar_preview_visivel()
             return
-        self.label_preview.setText("🔍 Buscando informações...")
-        self.label_thumb.setVisible(False)
-        threading.Thread(
-            target=self._preview_worker, args=(url,), daemon=True).start()
+        self._mostrar_previa(url)
 
     def _preview_worker(self, url: str) -> None:
         from converter.youtube import preview_video
@@ -565,35 +713,43 @@ class YouTubeTab(QWidget):
 
     def _on_preview_ready(self, info, url: str) -> None:
         """Atualiza a prévia do vídeo/playlist (sempre na thread da GUI)."""
-        if url != self.edit_url.text().strip():
+        digitado = self.edit_url.text().strip()
+        if url != self._preview_url and url != digitado:
             return  # resposta de uma URL antiga; ignora
+        if info:
+            self._preview_cache[url] = info
+            # Atualiza o rótulo do item da fila com o título real
+            if info.get("titulo"):
+                for job in self.jobs_queue:
+                    if job.url == url:
+                        job.titulo_hint = str(info["titulo"])
+                        self._atualizar_item(job)
+        self._render_preview(info)
+
+    def _render_preview(self, info) -> None:
+        """Desenha a prévia (título, duração, resoluções e thumbnail)."""
         self._preview_info = info if isinstance(info, dict) else None
         if not info:
             self.label_preview.setText("")
             self.label_thumb.setVisible(False)
+            self._atualizar_preview_visivel()
             return
-        # Atualiza o rótulo do item da fila com o título real
-        if info.get("titulo"):
-            for job in self.jobs_queue:
-                if job.url == url:
-                    job.titulo_hint = str(info["titulo"])
-                    self._atualizar_item(job)
         if info.get("is_playlist"):
-            texto = (f"📋 {info['titulo']} — {info['total_faixas']} faixas")
-            self.btn_tracks.setEnabled(
-                not self._running and self.chk_playlist.isChecked())
+            texto = (f"{info['titulo']} — {info['total_faixas']} faixas")
         else:
             dur = info.get("duracao")
             dur_s = _format_duration(dur) if dur else ""
             res = ", ".join(info.get("resolucoes", [])[:4])
-            texto = f"🎬 {info['titulo']}"
+            texto = str(info["titulo"])
             if dur_s:
-                texto += f" — {dur_s}"
+                texto += f"  ·  {dur_s}"
             if res:
-                texto += f"  ({res})"
-            self.btn_tracks.setEnabled(
-                not self._running and self.chk_playlist.isChecked())
+                texto += f"\n{res}"
         self.label_preview.setText(texto)
+        self._load_thumb(info.get("thumbnail") or "")
+        self.btn_tracks.setEnabled(
+            not self._running and self.chk_playlist.isChecked())
+        self._atualizar_preview_visivel()
 
     def _load_thumb(self, url: str) -> None:
         """Dispara o download da thumbnail (thread da GUI, assíncrono).
@@ -601,16 +757,30 @@ class YouTubeTab(QWidget):
         Aborta a requisição anterior (evita mostrar thumb de URL antiga) e
         guarda o reply atual — só ele é exibido em _on_thumb_downloaded.
         """
-        nova = self._net.get(QNetworkRequest(QUrl(url))) if url else None
+        if not url:
+            self.label_thumb.setVisible(False)
+            return
+        cache = self._thumb_cache.get(url)
+        if cache is not None:
+            self._mostrar_thumb(cache)
+            return
+        nova = self._net.get(QNetworkRequest(QUrl(url)))
         antiga = self._thumb_reply
         self._thumb_reply = nova
+        self._thumb_url = url
         if antiga is not None and antiga is not nova:
             try:
                 antiga.abort()
             except Exception:
                 pass
-        if nova is None:
-            self.label_thumb.setVisible(False)
+
+    def _mostrar_thumb(self, pix: QPixmap) -> None:
+        self.label_thumb.setPixmap(
+            pix.scaled(self.label_thumb.size(),
+                       Qt.AspectRatioMode.KeepAspectRatio,
+                       Qt.TransformationMode.SmoothTransformation))
+        self.label_thumb.setVisible(True)
+        self._atualizar_preview_visivel()
 
     def _on_thumb_downloaded(self, reply: QNetworkReply) -> None:
         """Exibe a thumbnail baixada (ou esconde se falhou)."""
@@ -622,11 +792,9 @@ class YouTubeTab(QWidget):
                 data = bytes(reply.readAll())
                 pix = QPixmap()
                 if pix.loadFromData(data):
-                    self.label_thumb.setPixmap(
-                        pix.scaled(self.label_thumb.size(),
-                                   Qt.AspectRatioMode.KeepAspectRatio,
-                                   Qt.TransformationMode.SmoothTransformation))
-                    self.label_thumb.setVisible(True)
+                    if self._thumb_url:
+                        self._thumb_cache[self._thumb_url] = pix
+                    self._mostrar_thumb(pix)
                 else:
                     self.label_thumb.setVisible(False)
             else:
@@ -661,7 +829,8 @@ class YouTubeTab(QWidget):
         if self._running:
             return
         self._tracks_url = url
-        self.label_preview.setText("🔍 Carregando faixas da playlist...")
+        self.label_preview.setText("Carregando faixas da playlist...")
+        self._atualizar_preview_visivel()
         self.btn_tracks.setEnabled(False)
         threading.Thread(
             target=self._tracks_worker, args=(url,), daemon=True).start()
@@ -691,6 +860,7 @@ class YouTubeTab(QWidget):
 
     def _on_tracks_error(self, msg: str) -> None:
         self.label_preview.setText("")
+        self._atualizar_preview_visivel()
         self.btn_tracks.setEnabled(
             not self._running and self.chk_playlist.isChecked())
         QMessageBox.warning(
@@ -708,7 +878,7 @@ class YouTubeTab(QWidget):
         if total > 100:
             nota = QLabel(
                 f"Mostrando as primeiras 100 de {total} faixas.")
-            nota.setStyleSheet("color: gray;")
+            nota.setObjectName("muted")
             nota.setWordWrap(True)
             lay.addWidget(nota)
 
@@ -739,74 +909,99 @@ class YouTubeTab(QWidget):
             self._faixas_selecionadas = sel or None
             n = len(self._faixas_selecionadas or [])
             self.label_preview.setText(
-                f"🎵 {n} faixa(s) selecionada(s) da playlist.")
+                f"{n} faixa(s) selecionada(s) da playlist.")
+            self._atualizar_preview_visivel()
         else:
             self._faixas_selecionadas = None
 
     # ------------------------------------------------------------- Execução
+    def _configurar_job(self, job: YouTubeJob) -> None:
+        """Aplica as opções atuais da tela a um item (novo ou repetido)."""
+        playlist = self.chk_playlist.isChecked()
+        job.output_dir = self._pasta_destino()
+        job.quality = self.combo_quality.currentData()
+        job.output_format = self.combo_format.currentData()
+        job.is_playlist = playlist
+        job.faixas = self._faixas_por_url.get(job.url) if playlist else None
+        job.manter_original = self.chk_keep.isChecked()
+        job.legendas = self.chk_subtitles.isChecked()
+        job.direto = self.chk_direto.isChecked()
+        job.status = "pending"
+        job.error = ""
+        job.aviso = ""
+        job.progress = 0.0
+        job.downloaded_files = []
+        job._cancel.clear()
+
+    def _persistir_preferencias(self, dst: str) -> None:
+        settings.set_yt_dst(dst)
+        settings.set_yt_format(self.combo_format.currentData())
+        settings.set_yt_quality(self.combo_quality.currentData())
+
     def _start(self) -> None:
         if self._running:
             self._cancel()
             return
 
-        # O link digitado entra na fila junto com os já adicionados
         texto = self.edit_url.text().strip()
-        if texto:
-            novos, _ = self._add_urls_from_text(
-                texto, titulo=self._titulo_da_previa(texto))
-            if not novos and not self.jobs_queue:
-                QMessageBox.warning(
-                    self, "Link inválido",
-                    "Isso não parece um link do YouTube.\n"
-                    "Exemplos:\n  https://youtube.com/watch?v=...\n  "
-                    "https://youtu.be/...\n  https://youtube.com/shorts/...")
-                return
-            self.edit_url.clear()
-            self.label_preview.setText("")
-            self.label_thumb.setVisible(False)
+        urls = extrair_urls(texto)
+        if len(urls) >= 2:
+            # Colou uma lista sem passar por textChanged (ex.: Enter no campo)
+            self._on_texto_alterado()
+            texto = ""
+        elif len(urls) == 1:
+            # Ignora texto colado junto com o link (ex.: "... assista")
+            texto = urls[0]
+        dst = self._pasta_destino()
+        self.edit_dst.setText(dst)
 
-        pendentes = [
-            j for j in self.jobs_queue
-            if j.status in ("pending", "error", "cancelled")]
-        if not pendentes:
-            QMessageBox.information(
-                self, "Fila vazia",
-                "Cole um ou mais links do YouTube e clique em "
-                "'Adicionar à fila'.")
+        if self.jobs_queue:
+            # Fila: o link digitado (se houver) entra junto
+            if texto:
+                self._add_urls_from_text(texto)
+                self.edit_url.clear()
+            pendentes = [
+                j for j in self.jobs_queue
+                if j.status in ("pending", "error", "cancelled")]
+            if not pendentes:
+                QMessageBox.information(
+                    self, "Fila concluída",
+                    "Todos os links desta fila já foram baixados.\n"
+                    "Adicione novos links ou clique em Limpar fila.")
+                return
+            self._sync_quality_format()
+            for job in pendentes:
+                self._configurar_job(job)
+                self._atualizar_item(job)
+            self._modo = "fila"
+            self._persistir_preferencias(dst)
+            self._iniciar(pendentes)
             return
 
-        # Garante coerência qualidade <-> formato antes de montar os jobs
+        # Link único: fluxo direto, sem fila
+        if not texto:
+            QMessageBox.information(
+                self, "Link vazio", "Cole um link do YouTube para começar.")
+            return
+        if not is_youtube_url(texto):
+            QMessageBox.warning(
+                self, "Link inválido",
+                "Isso não parece um link do YouTube.\n"
+                "Exemplos:\n  https://youtube.com/watch?v=...\n  "
+                "https://youtu.be/...\n  https://youtube.com/shorts/...")
+            return
+
         self._sync_quality_format()
-        quality = self.combo_quality.currentData()
-        fmt = self.combo_format.currentData()
-        dst = self.edit_dst.text().strip() or "."
-        playlist = self.chk_playlist.isChecked()
+        job = YouTubeJob(url=texto, output_dir=dst)
+        self._configurar_job(job)
+        self._modo = "unico"
+        self._persistir_preferencias(dst)
+        self._iniciar([job])
 
-        for job in pendentes:
-            job.output_dir = dst
-            job.quality = quality
-            job.output_format = fmt
-            job.is_playlist = playlist
-            job.faixas = self._faixas_por_url.get(job.url) if playlist else None
-            job.manter_original = self.chk_keep.isChecked()
-            job.legendas = self.chk_subtitles.isChecked()
-            job.direto = self.chk_direto.isChecked()
-            job.status = "pending"
-            job.error = ""
-            job.aviso = ""
-            job.progress = 0.0
-            job.downloaded_files = []
-            job._cancel.clear()
-            self._atualizar_item(job)
-
-        # Persiste as preferências do usuário
-        settings.set_yt_dst(dst)
-        settings.set_yt_format(fmt)
-        settings.set_yt_quality(quality)
-
-        self.job = pendentes[0]
-        self._run_jobs = pendentes
-        self._run_total = len(pendentes)
+    def _iniciar(self, jobs: list[YouTubeJob]) -> None:
+        self.job = jobs[0]
+        self._run_jobs = jobs
+        self._run_total = len(jobs)
         self._run_index = 0
         self._ok = 0
         self._erros = []
@@ -814,9 +1009,10 @@ class YouTubeTab(QWidget):
         self._refresh_state()
         self.progress.setValue(0)
         self.label_status.setText(
-            f"⏳ Preparando {self._run_total} download(s)...")
+            "Conectando ao YouTube..." if self._modo == "unico"
+            else f"Preparando {self._run_total} downloads...")
 
-        self._queue = DownloadQueue(pendentes, runner=self._run_job)
+        self._queue = DownloadQueue(jobs, runner=self._run_job)
         threading.Thread(
             target=self._queue_worker, args=(self._queue,),
             daemon=True).start()
@@ -852,7 +1048,7 @@ class YouTubeTab(QWidget):
     def _cancel(self) -> None:
         if self._queue is not None:
             self._queue.cancel()
-        self.label_status.setText("Cancelando a fila...")
+        self.label_status.setText("Cancelando...")
 
     def begin_close(self) -> None:
         """Prepara a aba para o fechamento da janela (cancela a fila).
@@ -873,9 +1069,12 @@ class YouTubeTab(QWidget):
             self._run_index = self._run_jobs.index(job)
         self._atualizar_item(job)
         self.progress.setValue(0)
-        self.label_status.setText(
-            f"⬇️ {self._run_index + 1}/{self._run_total} — "
-            f"preparando {self._rotulo(job)}")
+        if self._modo == "unico":
+            self.label_status.setText("Conectando ao YouTube...")
+        else:
+            self.label_status.setText(
+                f"Baixando {self._run_index + 1} de {self._run_total}  ·  "
+                f"{self._rotulo(job)}")
 
     def _on_item_progress(self, job: YouTubeJob, pct: float,
                           speed: str, eta: str, status: str) -> None:
@@ -886,10 +1085,16 @@ class YouTubeTab(QWidget):
         overall = ((self._run_index + min(max(pct, 0.0), 100.0) / 100.0)
                    / total) * 100.0
         self.progress.setValue(int(overall))
-        extra = " ".join(x for x in (speed or "", eta or "") if x)
-        self.label_status.setText(
-            f"⬇️ {self._run_index + 1}/{total} — {status} "
-            f"{pct:.0f}% {extra}".strip())
+        extra = "  ·  ".join(x for x in (speed or "", eta or "") if x)
+        etapa = (status or "").rstrip(".")
+        if self._modo == "unico":
+            texto = f"{etapa} {pct:.0f}%"
+        else:
+            texto = (f"{self._run_index + 1} de {total}  ·  "
+                     f"{etapa} {pct:.0f}%")
+        if extra:
+            texto += f"  ·  {extra}"
+        self.label_status.setText(texto)
 
     def _on_item_finished(self, job: YouTubeJob) -> None:
         self._atualizar_item(job)
@@ -905,8 +1110,33 @@ class YouTubeTab(QWidget):
         cancelados = sum(
             1 for j in self._run_jobs if j.status == "cancelled")
         falhas = len(self._erros)
-        self.progress.setValue(100 if self._ok else 0)
 
+        if self._modo == "unico":
+            job = self._run_jobs[0] if self._run_jobs else None
+            if self._ok:
+                self.progress.setValue(100)
+                n = len(job.downloaded_files) if job else 0
+                pasta = job.output_dir if job else ""
+                texto = f"✓ Concluído! {n} arquivo salvo em {pasta}."
+                if job is not None and job.aviso:
+                    texto += f"  {job.aviso}"
+                self.label_status.setText(texto)
+            elif cancelados:
+                self.progress.setValue(0)
+                self.label_status.setText("Download cancelado.")
+            else:
+                self.progress.setValue(0)
+                self.label_status.setText("✗ Erro no download.")
+            self._refresh_state()
+            if falhas:
+                erro = self._erros[0][1] if self._erros else "erro desconhecido"
+                self._erros = []
+                QMessageBox.warning(self, "Erro no download", erro)
+            if self._ok:
+                self._show_open_folder()
+            return
+
+        self.progress.setValue(100 if self._ok else 0)
         partes = [f"{self._ok} baixado(s)"]
         if falhas:
             partes.append(f"{falhas} com erro")

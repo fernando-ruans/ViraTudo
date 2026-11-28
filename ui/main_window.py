@@ -52,17 +52,19 @@ class MainWindow(QMainWindow):
         central = QWidget(self)
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
-        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setContentsMargins(16, 12, 16, 10)
+        layout.setSpacing(0)
 
         self.tabs = QTabWidget(central)
         self.tab_convert = ConvertTab(self)
         self.tab_youtube = YouTubeTab(self)
-        self.tabs.addTab(self.tab_convert, "📁  Converter Arquivos")
-        self.tabs.addTab(self.tab_youtube, "▶️  YouTube")
+        self.tabs.addTab(self.tab_convert, "Converter arquivos")
+        self.tabs.addTab(self.tab_youtube, "YouTube")
         layout.addWidget(self.tabs)
 
         # Barra de status com info do FFmpeg
         self.status_bar = self.statusBar()
+        self.status_bar.setSizeGripEnabled(False)
         self.status_bar.showMessage("Pronto.")
 
     def _build_menu(self) -> None:
@@ -124,9 +126,10 @@ class MainWindow(QMainWindow):
         if ffmpeg:
             ver = _ffmpeg_version(ffmpeg)
             self.status_bar.showMessage(
-                f"FFmpeg: {ver or ffmpeg}  |  Conversão 100% offline")
+                f"FFmpeg {ver}  ·  conversão local")
         else:
-            self.status_bar.showMessage("⚠️ FFmpeg não encontrado no PATH")
+            self.status_bar.showMessage(
+                "FFmpeg não encontrado — necessário para converter")
 
     def _show_about(self) -> None:
         ffmpeg = find_ffmpeg()
@@ -143,10 +146,16 @@ class MainWindow(QMainWindow):
 
 def _ffmpeg_version(ffmpeg: str) -> str:
     import subprocess
+    import re
     try:
         out = subprocess.run([ffmpeg, "-version"], capture_output=True,
                              text=True, timeout=5).stdout
-        return out.splitlines()[0].split("Copyright")[0].strip()
+        primeira = out.splitlines()[0]
+        # "ffmpeg version 9.0.1-full_build-www.gyan.dev ..." -> "9.0.1"
+        m = re.search(r"ffmpeg version (\S+)", primeira)
+        if m:
+            return m.group(1).split("-")[0]
+        return primeira.split("Copyright")[0].strip()
     except Exception:
         return ""
 
@@ -160,10 +169,12 @@ def run_app() -> int:
     app.setApplicationName(APP_TITLE)
     app.setOrganizationName("ViraTudo")
     app.setStyle("Fusion")  # visual consistente em Windows/Linux
+    app.setWindowIcon(_load_icon())
     aplicar_tema(app, settings.get_theme())  # tema salvo (escuro/claro/auto)
 
     font = QFont()
-    font.setPointSize(10)
+    font.setPointSize(9)
+    font.setFamily("Segoe UI")
     app.setFont(font)
 
     win = MainWindow()

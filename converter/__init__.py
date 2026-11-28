@@ -25,4 +25,4 @@ __all__ = [
     "preview_video", "listar_playlist", "_faixas_para_string",
     "is_audio_only_quality", "extrair_urls", "DownloadQueue",
 ]
-__version__ = "1.4.0"
+__version__ = "1.4.3"

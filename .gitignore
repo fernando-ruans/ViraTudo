@@ -31,6 +31,9 @@ test_media/
 !ViraTudo.png
 !assets/icon.png
 !assets/icon.ico
+!assets/check.png
+!assets/chevron.png
+!assets/chevron_up.png
 
 # Logs
 *.log

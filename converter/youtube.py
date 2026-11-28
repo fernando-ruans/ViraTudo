@@ -394,6 +394,11 @@ def run_download(
     coerce_job_format(job)
 
     format_sel = job.quality if not job.audio_only else "bestaudio/best"
+    if format_sel == "best":
+        # "best" exige um arquivo único já muxado; em vários vídeos o
+        # YouTube não oferece isso e o yt-dlp responde "Requested format is
+        # not available". bv*+ba/b baixa os melhores streams e junta local.
+        format_sel = "bv*+ba/b"
 
     # "Baixar direto": seleciona um stream NATIVO no container pedido
     # (mp4/webm) e faz o merge com -c copy (quase instantâneo), pulando a
@@ -524,6 +529,24 @@ def run_download(
             )
             job.status = "error"
             return job
+        if _formato_indisponivel(msg):
+            # Seletor específico não casou (ex.: 2160p sem login). Tenta de
+            # novo com o seletor largo, sem altura fixa.
+            if _retry_formato_largo(job, opts, ydl, t0, ffmpeg, callback):
+                if job._cancel.is_set():
+                    job.status = "cancelled"
+                    _log_download(job)
+                    return job
+                job.status = "done"
+                job.progress = 100.0
+                if callback:
+                    callback(100.0, None, None, "Concluído")
+                _log_download(job)
+                return job
+            job.status = "error"
+            if not job.error:
+                job.error = _humanize_ytdlp_error(msg)
+            return job
         job.status = "error"
         job.error = _humanize_ytdlp_error(msg)
         return job
@@ -552,6 +575,41 @@ def run_download(
         callback(100.0, None, None, "Concluído")
     _log_download(job)
     return job
+
+
+def _formato_indisponivel(msg: str) -> bool:
+    """True quando o seletor de formato não casou com nada do vídeo."""
+    baixo = (msg or "").lower()
+    return ("requested format is not available" in baixo
+            or "no video formats found" in baixo
+            or "no such format" in baixo)
+
+
+def _retry_formato_largo(job: YouTubeJob, opts: dict, ydl,
+                         t0: float, ffmpeg=None,
+                         callback: Optional[ProgressCallback] = None) -> bool:
+    """Nova tentativa com o seletor largo (melhores streams, sem altura)."""
+    retry_opts = dict(opts)
+    retry_opts["format"] = "bestaudio/best" if job.audio_only else "bv*+ba/b"
+    try:
+        with ydl.YoutubeDL(retry_opts) as ydl_inst:
+            job._dl = ydl_inst
+            info = ydl_inst.extract_info(job.url, download=True)
+        if isinstance(info, dict) and info.get("title") \
+                and not job.titulo_hint:
+            job.titulo_hint = str(info["title"])
+        job.downloaded_files = _listar_baixados(job, info, t0)
+        job.downloaded_files = _converter_baixados(job, ffmpeg, callback)
+        if job.legendas:
+            aviso = _baixar_legendas(job, opts, ydl)
+            if aviso:
+                _anotar_aviso(job, aviso)
+        return True
+    except Exception as e:  # noqa: BLE001 — yt-dlp lança de tudo
+        if job._cancel.is_set():
+            return False
+        job.error = _humanize_ytdlp_error(str(e))
+        return False
 
 
 def _baixar_legendas(job: YouTubeJob, opts: dict, ydl) -> str:
@@ -717,6 +775,9 @@ def _cookies_failure_hint(last_err: str) -> str:
 def _humanize_ytdlp_error(err: str) -> str:
     if "Unsupported URL" in err:
         return "URL não suportada — só funciona com links do YouTube."
+    if "requested format is not available" in err.lower():
+        return ("O YouTube não liberou esse formato para o vídeo. "
+                "Tente 'Melhor disponível' ou marque 'Baixar direto'.")
     if "Video unavailable" in err or "is unavailable" in err:
         return "Vídeo indisponível (privado, removido ou bloqueado no seu país)."
     if "playlist" in err.lower() and "not found" in err.lower():

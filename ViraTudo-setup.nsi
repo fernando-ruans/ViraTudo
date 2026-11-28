@@ -6,15 +6,16 @@
 ;
 ; Pré-requisito: pasta dist\ViraTudo\ gerada pelo PyInstaller
 ;   (rode build_windows.bat antes).
-; Saída: dist\ViraTudo_1.4.0_win64-setup.exe
+; Saída: dist\ViraTudo_1.4.3_win64-setup.exe
 ;
 ; Instalação por usuário (sem admin/UAC): %LOCALAPPDATA%\ViraTudo
 ; =====================================================================
 
 !define APP_NAME "ViraTudo"
-!define APP_VERSION "1.4.0"
+!define APP_VERSION "1.4.3"
 !define APP_PUBLISHER "ViraTudo"
 !define APP_EXE "ViraTudo.exe"
+!define APP_ICON "ViraTudo.ico"
 !define SRC_DIR "dist\ViraTudo"
 
 Name "${APP_NAME} ${APP_VERSION}"
@@ -25,6 +26,11 @@ SetCompressor /SOLID lzma
 
 Function .onInit
   SetShellVarContext current
+  ; Em algumas máquinas $LOCALAPPDATA vem com %VAR% dentro. Atalhos gravam
+  ; esse texto no ícone e o Explorer não consegue resolver (ícone branco).
+  ; Expandir aqui garante caminhos literais no .lnk.
+  ExpandEnvStrings $0 "$INSTDIR"
+  StrCpy $INSTDIR $0
 FunctionEnd
 
 Function un.onInit
@@ -66,16 +72,21 @@ Section "Instalar" SEC_INSTALL
 
   SetOutPath "$INSTDIR"
   File /r "${SRC_DIR}\*.*"
+  ; .ico multi-resolução fica na pasta (uso manual / "Alterar ícone")
+  File /oname=${APP_ICON} "assets\icon.ico"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   ; Atalhos: Menu Iniciar + Área de Trabalho
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
   CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" \
-    "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE},0"
+    "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
   CreateShortcut "$SMPROGRAMS\${APP_NAME}\Desinstalar.lnk" \
-    "$INSTDIR\Uninstall.exe"
+    "$INSTDIR\Uninstall.exe" "" "$INSTDIR\${APP_EXE}" 0
   CreateShortcut "$DESKTOP\${APP_NAME}.lnk" \
-    "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE},0"
+    "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
+
+  ; Atualiza o cache de ícones do Explorer (atalho antigo ficaria branco)
+  nsExec::ExecToLog '"$SYSDIR\ie4uinit.exe" -show'
 
   ; Registro em "Adicionar ou remover programas" (HKCU, sem admin)
   WriteRegStr HKCU \
@@ -109,6 +120,7 @@ Section "Uninstall"
     Abort
 
   Delete "$INSTDIR\Uninstall.exe"
+  Delete "$INSTDIR\${APP_ICON}"
   RMDir /r "$INSTDIR\_internal"
   ; Remove arquivos restantes da instalação (logs e configs do usuário
   ; ficam em %USERPROFILE%\ViraTudo e no registro do app — preservados)

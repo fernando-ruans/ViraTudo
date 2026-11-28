@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from yt_dlp.utils import DownloadCancelled
+from yt_dlp.utils import DownloadCancelled, DownloadError
 
 from converter.youtube import (
     VIDEO_QUALITIES, YouTubeJob, _arquivos_recentes, _converter_baixados,
@@ -481,3 +481,51 @@ class TestListagemRobusta:
         nomes = [Path(p).name for p in achados]
         assert "Video [abc].mp4" in nomes
         assert "Video [abc].mp4.part" not in nomes
+
+
+class TestFormatoLargo:
+    """"best" sozinho falha em vídeos sem arquivo muxado — usar bv*+ba/b."""
+
+    def test_best_vira_bv_mais_ba(self, tmp_path):
+        _FakeYDL.captured = {}
+        fake_module = mock.Mock(YoutubeDL=_FakeYDL)
+        with mock.patch("converter.youtube._get_ytdlp", return_value=fake_module), \
+                mock.patch("converter.ffmpeg_core.find_ffmpeg",
+                           return_value="ffmpeg"):
+            job = YouTubeJob(url="https://youtu.be/abc", output_dir=str(tmp_path),
+                             quality="best", output_format="mp4")
+            run_download(job)
+        assert _FakeYDL.captured["format"] == "bv*+ba/b"
+
+    def test_retry_quando_formato_indisponivel(self, tmp_path):
+        chamadas = []
+
+        class _FakeYDLRetry:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def extract_info(self, url, download=True):
+                chamadas.append(self.opts["format"])
+                if len(chamadas) == 1:
+                    raise DownloadError(
+                        "ERROR: [youtube] abc: Requested format is not "
+                        "available. Use --list-formats for a list")
+                return {"title": "teste", "id": "abc", "entries": None}
+
+        fake_module = mock.Mock(YoutubeDL=_FakeYDLRetry)
+        with mock.patch("converter.youtube._get_ytdlp", return_value=fake_module), \
+                mock.patch("converter.ffmpeg_core.find_ffmpeg",
+                           return_value="ffmpeg"):
+            job = YouTubeJob(
+                url="https://youtu.be/abc", output_dir=str(tmp_path),
+                quality="bestvideo[height<=2160]+bestaudio/best[height<=2160]",
+                output_format="mp4")
+            run_download(job)
+        assert job.status == "done", job.error
+        assert chamadas[-1] == "bv*+ba/b"
